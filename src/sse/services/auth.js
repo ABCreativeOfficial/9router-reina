@@ -6,6 +6,7 @@ import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
 import { recoverCodexRateLimitLocks } from "./codexQuotaRecovery.js";
+import { isConnectionEligibleForModel } from "./accountModelPolicy.js";
 import * as log from "../utils/logger.js";
 
 // Mutex to prevent race conditions during account selection
@@ -100,6 +101,20 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       return null;
     }
 
+    // Per-account model access policy — restricts the candidate pool BEFORE any
+    // health/lock filtering or routing strategy. Connections without a policy pass through.
+    // Zero eligible accounts is reported as "no credentials" (null) so every existing
+    // caller keeps its current contract; chat.js refines the message via
+    // describeNoEligibleAccountForModel().
+    const eligibleConnections = connections.filter(c => isConnectionEligibleForModel(c, model));
+    if (eligibleConnections.length === 0) {
+      log.warn("AUTH", `${provider} | no_eligible_account_for_model (${model || "any"}) across ${connections.length} account(s)`);
+      return null;
+    }
+    if (eligibleConnections.length !== connections.length) {
+      log.debug("AUTH", `${provider} | model policy: ${eligibleConnections.length}/${connections.length} eligible for ${model || "any"}`);
+    }
+
     // Antigravity quota cache is lazy: only populated after that account returns 409/429.
     const isAntigravity = providerId === "antigravity";
     const antigravityQuotaCache = isAntigravity && model ? getAntigravityQuotaCache() : null;
@@ -108,7 +123,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       getAzureDeploymentPool(conn.providerSpecificData).includes(model));
 
     // Filter out model-locked, excluded, and Antigravity quota-exhausted connections.
-    const availableConnections = connections.filter(c => {
+    const availableConnections = eligibleConnections.filter(c => {
       if (excludeSet.has(c.id)) return false;
       if (isModelLockActive(c, model)) return false;
       if (isAzureDeployment) {
@@ -131,8 +146,8 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       return true;
     });
 
-    log.debug("AUTH", `${provider} | available: ${availableConnections.length}/${connections.length}`);
-    connections.forEach(c => {
+    log.debug("AUTH", `${provider} | available: ${availableConnections.length}/${eligibleConnections.length}`);
+    eligibleConnections.forEach(c => {
       const excluded = excludeSet.has(c.id);
       const locked = isModelLockActive(c, model);
       if (excluded || locked) {
@@ -142,11 +157,14 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
     });
 
     if (availableConnections.length === 0) {
-      // Find earliest persistent lock or lazy Antigravity quota-cache reset for retry timing.
-      const lockedConns = connections.filter(c => isModelLockActive(c, model));
+      // Find earliest persistent lock or lazy Antigravity quota-cache reset for retry timing,
+      // scoped to the model-eligible pool.
+      const lockedConns = eligibleConnections.filter(c => isModelLockActive(c, model));
       const expiries = lockedConns.map(c => getEarliestModelLockUntil(c)).filter(Boolean);
       if (isAntigravity && model && antigravityQuotaCache) {
-        connections.forEach((c) => {
+        // Scoped to the model-eligible pool (custom policy), resolved through
+        // upstream's family-aware lookup so a shared session/weekly bucket counts.
+        eligibleConnections.forEach((c) => {
           const connQuotas = antigravityQuotaCache.get(c.id);
           const quota = getAntigravityModelQuota(connQuotas, model) || connQuotas?.[model];
           const resetAt = quota?.resetAt;
@@ -156,7 +174,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       const earliest = expiries.sort()[0] || null;
       if (earliest) {
         const earliestConn = lockedConns[0];
-        log.warn("AUTH", `${provider} | all ${connections.length} accounts locked for ${model || "all"} (${formatRetryAfter(earliest)}) | lastError=${earliestConn?.lastError?.slice(0, 50)}`);
+        log.warn("AUTH", `${provider} | all ${eligibleConnections.length} accounts locked for ${model || "all"} (${formatRetryAfter(earliest)}) | lastError=${earliestConn?.lastError?.slice(0, 50)}`);
         return {
           allRateLimited: true,
           retryAfter: earliest,
@@ -165,7 +183,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
           lastErrorCode: earliestConn?.errorCode || null
         };
       }
-      log.warn("AUTH", `${provider} | all ${connections.length} accounts unavailable`);
+      log.warn("AUTH", `${provider} | all ${eligibleConnections.length} accounts unavailable`);
       return null;
     }
 
