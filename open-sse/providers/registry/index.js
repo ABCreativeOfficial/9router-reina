@@ -156,6 +156,7 @@ import p159 from "./desearch.js";
 import p160 from "./google-ai-plan.js";
 import p161 from "./chatgpt.js";
 import p162 from "./gorouter.js";
+import p163 from "./tabitoken.js";
 export default [
   p0,
   p1,
