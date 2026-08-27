@@ -339,10 +339,12 @@ function buildLayout(providers, activeSet, errorSet, reduceMotion = false) {
     const error = !active && errorSet.has(p.provider?.toLowerCase());
     const nodeId = `provider-${p.provider}`;
     const data = {
-      label: (config.name !== p.provider ? config.name : null) || p.nodeName || p.name || p.provider,
+      // `providers` is already provider-level. Never fall back to `p.name`: older
+      // connection-shaped inputs used that field for account names.
+      label: p.label || (config.name !== p.provider ? config.name : null) || p.provider,
       color: config.color || "#6b7280",
-      imageUrl: getProviderImageUrl(p.provider),
-      textIcon: config.textIcon || (p.provider || "?").slice(0, 2).toUpperCase(),
+      imageUrl: p.isNewApi ? null : getProviderImageUrl(p.provider),
+      textIcon: p.textIcon || config.textIcon || (p.provider || "?").slice(0, 2).toUpperCase(),
       active,
     };
 
@@ -506,9 +508,11 @@ export default function ProviderTopology({ providers = [], activeProviders = [],
 
 ProviderTopology.propTypes = {
   providers: PropTypes.arrayOf(PropTypes.shape({
-    id: PropTypes.string,
     provider: PropTypes.string,
-    name: PropTypes.string,
+    label: PropTypes.string,
+    textIcon: PropTypes.string,
+    isNewApi: PropTypes.bool,
+    connectionCount: PropTypes.number,
   })),
   activeProviders: PropTypes.arrayOf(PropTypes.string),
   errorProvider: PropTypes.string,
