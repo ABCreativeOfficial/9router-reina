@@ -123,6 +123,11 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       getAzureDeploymentPool(conn.providerSpecificData).includes(model));
 
     // Filter out model-locked, excluded, and Antigravity quota-exhausted connections.
+    // Per-account model access is NOT re-checked here: the eligibleConnections
+    // filter above is the single enforcement point and it normalizes provider
+    // prefixes, `(level)` suffixes and `[1m]` markers. An exact-membership check
+    // against `requestedModel` would contradict that normalization and empty the
+    // pool for `m(level)`, `provider/m` and `m[1m]` requests.
     const availableConnections = eligibleConnections.filter(c => {
       if (excludeSet.has(c.id)) return false;
       if (isModelLockActive(c, model)) return false;
@@ -131,8 +136,6 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
         if (data?.deploymentMode === "pool" && !getAzureDeploymentPool(data).includes(model)) return false;
         if (data?.deploymentMode !== "pool" && azurePoolOwnsModel && data?.deployment !== model) return false;
       }
-      const enabled = c.providerSpecificData?.enabledModels;
-      if (providerId === "codex" && Array.isArray(enabled) && enabled.length && requestedModel && !enabled.includes(requestedModel)) return false;
       // Antigravity: skip if live quota exhausted for this model
       if (isAntigravity && model && antigravityQuotaCache) {
         const connQuotas = antigravityQuotaCache.get(c.id);
