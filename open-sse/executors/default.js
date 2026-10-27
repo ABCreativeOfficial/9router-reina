@@ -12,6 +12,7 @@ import { stripUnsupportedParams } from "../translator/concerns/paramSupport.js";
 import { extractClaudeSessionIdFromUserId, finalizeClaudeRequest, applyClaudeRequestHeaders, isOfficialAnthropicBase, needsClaudeIdentity, ensureClaudeAccountIdentity } from "../utils/claudeCloaking.js";
 import { wantsGeminiLongDecode, withGeminiLongDecode } from "../utils/geminiLongDecode.js";
 import { claudeTlsFetch, isClaudeTlsReady, isClaudeTlsCertError, disableClaudeTls } from "../services/claudeTlsClient.js";
+import { isNewApiChat, parseNewApiError, summarizeNewApiRequest } from "../services/newapi/inference.js";
 
 // wreq-js drives the proxy tunnel itself, so proxyAwareFetch hands it the resolved proxy URL.
 // A cert failure (TLS-inspecting proxy/antivirus) replays once on the native path, which owns the insecure fallback.
@@ -28,6 +29,8 @@ const CLAUDE_TLS_DIRECT_FETCH = Object.assign(
   },
   { proxyCapable: true }
 );
+
+const newApiErrors = new WeakMap();
 
 // Auth header descriptors — derived from registry transport.auth, fallback to hardcoded defaults.
 const BEARER = { combined: true, header: "Authorization", scheme: "bearer" };
@@ -163,6 +166,30 @@ export class DefaultExecutor extends BaseExecutor {
       this.config.format,
       credentials
     );
+  }
+
+  async execute(options) {
+    if (!isNewApiChat(this.provider, options.credentials)) return super.execute(options);
+    const result = await super.execute(options);
+    if (result.response.ok) return result;
+    const { response } = result;
+    let bodyText = "";
+    try { bodyText = await response.text(); } catch { /* retain the upstream HTTP status */ }
+    const parsed = parseNewApiError(response, bodyText,
+      [options.credentials?.apiKey, options.credentials?.accessToken], summarizeNewApiRequest(result.transformedBody));
+    // Consume errors only. Successful SSE retains its original backpressure.
+    result.response = new Response(JSON.stringify({ error: { message: parsed.message } }), {
+      status: response.status, headers: { "content-type": "application/json", ...Object.fromEntries(
+        [...response.headers].filter(([key]) => ["x-request-id", "x-oneapi-request-id", "retry-after"].includes(key)),
+      ) },
+    });
+    newApiErrors.set(result.response, parsed);
+    return result;
+  }
+
+  parseError(response, bodyText) {
+    if (newApiErrors.has(response)) return newApiErrors.get(response);
+    return super.parseError(response, bodyText);
   }
 
   applyNousAttribution(model, body, stream, credentials) {
