@@ -153,6 +153,7 @@ import p156 from "./opendesign-go.js";
 import p157 from "./deeprelay.js";
 import p158 from "./qwencloud.js";
 import p159 from "./desearch.js";
+import p160 from "./xingchi.js";
 export default [
   p0,
   p1,
