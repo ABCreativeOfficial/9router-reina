@@ -5,6 +5,7 @@ import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import ProviderIcon from "@/shared/components/ProviderIcon";
 import QuotaTable from "./QuotaTable";
 import NewApiQuotaCard from "./NewApiQuotaCard";
+import XingchiUsageDetails from "./XingchiUsageDetails";
 import Toggle from "@/shared/components/Toggle";
 import Tooltip from "@/shared/components/Tooltip";
 import {
@@ -1401,15 +1402,20 @@ export default function ProviderLimits() {
                     <p className="mt-1.5 text-xs text-text-muted">{error}</p>
                   </div>
                 ) : !quota?.message || rawQuotas.length > 0 ? (
-                  <QuotaTable
-                    quotas={visibleQuotas}
-                    compact
-                    sortMode="default"
-                    showSortLabel={
-                      conn.provider === "codex" && quotaSortMode !== "default"
-                    }
-                    onHideQuota={(quotaRow) => handleHideQuota(conn.provider, quotaRow)}
-                  />
+                  <>
+                    <QuotaTable
+                      quotas={visibleQuotas}
+                      compact
+                      sortMode="default"
+                      showSortLabel={
+                        conn.provider === "codex" && quotaSortMode !== "default"
+                      }
+                      onHideQuota={(quotaRow) => handleHideQuota(conn.provider, quotaRow)}
+                    />
+                    {conn.provider === "xingchi" && (
+                      <XingchiUsageDetails details={quota?.raw?.xingchi} />
+                    )}
+                  </>
                 ) : null}
                 {quota?.message && !error && !isLoading && (
                   <p className={rawQuotas.length > 0 ? "mt-2 px-1 text-[10px] leading-relaxed text-text-muted" : "py-5 text-center text-xs text-text-muted"}>
