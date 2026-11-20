@@ -14,6 +14,7 @@ import { extractClaudeSessionIdFromUserId, finalizeClaudeRequest, applyClaudeReq
 import { wantsGeminiLongDecode, withGeminiLongDecode } from "../utils/geminiLongDecode.js";
 import { claudeTlsFetch, isClaudeTlsReady, isClaudeTlsCertError, disableClaudeTls } from "../services/claudeTlsClient.js";
 import { isNewApiChat, parseNewApiError, summarizeNewApiRequest } from "../services/newapi/inference.js";
+import { buildKiroCliUserAgent } from "../config/kiroClientIdentity.js";
 
 // wreq-js drives the proxy tunnel itself, so proxyAwareFetch hands it the resolved proxy URL.
 // A cert failure (TLS-inspecting proxy/antivirus) replays once on the native path, which owns the insecure fallback.
