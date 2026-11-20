@@ -20,7 +20,7 @@
  */
 
 import { v4 as uuidv4 } from "uuid";
-import { createHash } from "crypto";
+import { createHash } from "node:crypto";
 import { refreshKiroToken } from "./tokenRefresh.js";
 import { buildKiroIdentityHeaders } from "../shared/kiroIdentity.js";
 
@@ -154,11 +154,7 @@ async function fetchKiroCatalogRaw(credentials, signal) {
   const headers = {
     ...buildKiroFingerprintHeaders(credentials),
     "Authorization": `Bearer ${credentials?.accessToken || ""}`,
-    ...(isApiKey
-      ? { "TokenType": "API_KEY" }
-      : isExternalIdp
-        ? { "TokenType": "EXTERNAL_IDP" }
-        : {})
+    ...(isApiKey ? { "TokenType": "API_KEY" } : isExternalIdp ? { "TokenType": "EXTERNAL_IDP" } : {})
   };
 
   const controller = new AbortController();
