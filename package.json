@@ -18,7 +18,11 @@
     "start:bun": "bun ./.next/standalone/custom-server.js",
     "icons:subset": "node scripts/build-icon-font.mjs",
     "cli:pack": "npm --prefix cli run pack:cli",
-    "cli:publish": "npm --prefix cli run publish:cli"
+    "cli:publish": "npm --prefix cli run publish:cli",
+    "test:continuity": "node --test tests/continuity/*.test.mjs",
+    "continuity:check": "node scripts/continuity-preflight.mjs",
+    "benchmark:continuity": "node scripts/continuity-benchmark.mjs",
+    "test:continuity:integration": "node --test tests/continuity-integration/*.test.mjs"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
