@@ -530,7 +530,7 @@ describe("openaiToKiroRequest", () => {
       });
     });
 
-    it("passes reasoning_effort max through as Kiro max_thinking_length 32000", () => {
+    it("passes reasoning_effort max through as Kiro max_thinking_length 128000", () => {
       const body = {
         reasoning_effort: "max",
         messages: [{ role: "user", content: "Think as much as possible" }]
@@ -544,7 +544,7 @@ describe("openaiToKiroRequest", () => {
       });
     });
 
-    it("clamps OpenAI Responses reasoning.effort xhigh to max_thinking_length 32000", () => {
+    it("clamps OpenAI Responses reasoning.effort xhigh to max_thinking_length 32768", () => {
       const body = {
         reasoning: { effort: "xhigh" },
         messages: [{ role: "user", content: "Think extra deeply" }]
