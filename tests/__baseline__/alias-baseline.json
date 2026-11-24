@@ -290,6 +290,7 @@
     "xai": "xai",
     "xiaomi-mimo": "xiaomi-mimo",
     "xiaomi-tokenplan": "xiaomi-tokenplan",
+    "xingchi": "xc",
     "xquik": "xquik",
     "youcom": "youcom",
     "zed": "zd"
@@ -420,6 +421,7 @@
     "volcengine-ark",
     "voyage-ai",
     "xai",
+    "xc",
     "xiaomi-mimo",
     "xiaomi-mimo-tts-models",
     "xiaomi-tokenplan",
