@@ -12,7 +12,11 @@ const EDIT = read("../../src/shared/components/EditConnectionModal.js");
 describe("Model Access modal wiring", () => {
   it("is a standalone modal, not part of Edit Connection", () => {
     expect(EDIT).not.toContain("ModelAccess");
-    expect(EDIT).not.toContain("enabledModels");
+      // The model-access UI must not live in Edit Connection. `enabledModels` may
+      // still appear there for Azure deployment pools (upstream writes the pool
+      // list into that field), so assert the UI wiring instead of the field name.
+      expect(EDIT).not.toContain("setEnabledModels");
+      expect(EDIT).not.toContain("providerSpecificData?.enabledModels");
     expect(MODAL).toContain("export default function ModelAccessModal");
   });
 
