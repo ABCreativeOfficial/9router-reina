@@ -60,7 +60,6 @@ export const CODEX_MODEL_CAPABILITIES = {
     defaultReasoning: "low",
     reasoning: ["low", "medium", "high", "xhigh", "max", "ultra"],
     fast: true,
-    responsesLite: true,
     extendedContext: true,
     contextWindow: 272000,
     maxOutput: 128000,
