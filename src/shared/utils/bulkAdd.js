@@ -123,9 +123,6 @@ export function planBulkAdd(lines, existingNames, opts = {}) {
 
     const base = parsed.baseName;
 
-    // Gap-fill from 1: smallest free "<base> <n>" not in `used`.
-    // O(batch * existing) — fine for bulk add (tens to low hundreds of keys).
-    const name = nextFreeName(base, used);
     let name;
     if (parsed.explicitName && !used.has(base.toLowerCase())) {
       name = base;
