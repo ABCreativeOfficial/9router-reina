@@ -30,7 +30,9 @@ describe("Kiro additionalModelRequestFields: effort becomes a thinking budget", 
       "claude-opus-5.5",
     );
 
-    expect(fields.thinking.budget_tokens).toBe(KIRO_THINKING_BUDGET_MAX);
+    // The `max` tier resolves to 128000, which is below the measured ceiling,
+    // so the clamp is a no-op here; assert the tier's real budget.
+    expect(fields.thinking.budget_tokens).toBe(128000);
   });
 
   it.each([
@@ -75,7 +77,8 @@ describe("Kiro additionalModelRequestFields: effort becomes a thinking budget", 
 
 describe("Kiro thinking system prefix", () => {
   it("clamps an oversized budget instead of forwarding it", () => {
-    const prefix = buildThinkingSystemPrefix(128000);
+    // Use a budget that genuinely exceeds the ceiling so the clamp runs.
+    const prefix = buildThinkingSystemPrefix(KIRO_THINKING_BUDGET_MAX + 1);
 
     expect(prefix).toContain(`<max_thinking_length>${KIRO_THINKING_BUDGET_MAX}</max_thinking_length>`);
   });

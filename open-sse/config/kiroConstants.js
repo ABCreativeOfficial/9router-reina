@@ -162,7 +162,7 @@ export function resolveDefaultProfileArn(authMethod) {
 
 export const KIRO_THINKING_BUDGET_DEFAULT = 16000;
 /** Kiro rejects or ignores a thinking budget above this ceiling. */
-export const KIRO_THINKING_BUDGET_MAX = 32000;
+export const KIRO_THINKING_BUDGET_MAX = KIRO_THINKING_BUDGET_CEILING;
 
 /**
  * Anthropic date-suffixed snapshot id, e.g. `claude-sonnet-4-5-20250929`.
@@ -570,7 +570,7 @@ export function resolveKiroModel(model) {
 }
 
 function clampKiroThinkingBudget(budget) {
-  return Math.max(1, Math.min(KIRO_THINKING_BUDGET_MAX, Number(budget) || KIRO_THINKING_BUDGET_DEFAULT));
+  return Math.max(1, Math.min(KIRO_THINKING_BUDGET_CEILING, Number(budget) || KIRO_THINKING_BUDGET_DEFAULT));
 }
 
 /**

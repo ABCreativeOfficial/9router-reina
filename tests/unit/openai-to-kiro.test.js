@@ -538,9 +538,9 @@ describe("openaiToKiroRequest", () => {
 
       const result = openaiToKiroRequest("claude-sonnet-4.6", body, true, {});
 
-      expect(systemPromptOf(result)).toContain("<max_thinking_length>32000</max_thinking_length>");
+      expect(systemPromptOf(result)).toContain("<max_thinking_length>128000</max_thinking_length>");
       expect(result.additionalModelRequestFields).toEqual({
-        thinking: { type: "enabled", budget_tokens: 32000 },
+        thinking: { type: "enabled", budget_tokens: 128000 },
       });
     });
 
@@ -552,9 +552,9 @@ describe("openaiToKiroRequest", () => {
 
       const result = openaiToKiroRequest("claude-sonnet-4.6", body, true, {});
 
-      expect(systemPromptOf(result)).toContain("<max_thinking_length>32000</max_thinking_length>");
+      expect(systemPromptOf(result)).toContain("<max_thinking_length>32768</max_thinking_length>");
       expect(result.additionalModelRequestFields).toEqual({
-        thinking: { type: "enabled", budget_tokens: 32000 },
+        thinking: { type: "enabled", budget_tokens: 32768 },
       });
     });
 
