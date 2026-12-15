@@ -30,7 +30,7 @@ export function buildErrorBody(statusCode, message) {
 export function errorResponse(statusCode, message, extraHeaders = null, envelope = "openai") {
   const body = buildErrorBody(statusCode, message);
   const payload = envelope === "anthropic"
-    ? { type: "error", error: { type: body.error.type, message: body.error.message } }
+    ? { type: "error", error: { type: statusCode === 503 ? "overloaded_error" : statusCode >= 500 ? "api_error" : body.error.type, message: body.error.message } }
     : body;
   return new Response(JSON.stringify(payload), {
     status: statusCode,
@@ -119,9 +119,10 @@ export function createErrorResult(statusCode, message, resetsAtMs, extraHeaders 
  * @param {string} retryAfterHuman - Human-readable retry info e.g. "reset after 30s"
  * @returns {Response}
  */
-export function unavailableResponse(statusCode, message, retryAfter, retryAfterHuman, extraHeaders = null) {
+export function unavailableResponse(statusCode, message, retryAfter, retryAfterHuman, extraHeaders = null, envelope = "openai") {
   const retryAfterSec = Math.max(Math.ceil((new Date(retryAfter).getTime() - Date.now()) / 1000), 1);
   const msg = `${message} (${retryAfterHuman})`;
+  if (envelope === "anthropic") return errorResponse(statusCode, msg, { ...extraHeaders, "retry-after": String(retryAfterSec) }, envelope);
   return new Response(
     JSON.stringify({ error: { message: msg } }),
     {

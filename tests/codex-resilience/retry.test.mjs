@@ -1,0 +1,16 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { CodexExecutor } from '../../open-sse/executors/codex.js';
+import { BaseExecutor } from '../../open-sse/executors/base.js';
+import { retryAfterMs, classifyCodexStreamFailure } from '../../open-sse/utils/codexStreamErrors.js';
+const event=(type,data)=>`event: ${type}\ndata: ${JSON.stringify({type,...data})}\n\n`;
+const created=event('response.created',{response:{id:'resp_1'}});
+const overload=event('error',{error:{code:'server_is_overloaded',message:'Our servers are currently overloaded. Please try again later.',retry_after:335}});
+const delta=event('response.output_text.delta',{delta:'ok'});
+const res=(...chunks)=>new Response(new ReadableStream({start(c){for(const x of chunks)c.enqueue(new TextEncoder().encode(x));c.close()}}),{headers:{'content-type':'text/event-stream'}});
+test('numeric and HTTP-date Retry-After',()=>{assert.equal(retryAfterMs('335'),335000);assert.equal(retryAfterMs('Tue, 15 Dec 2026 10:00:05 GMT',Date.parse('Tue, 15 Dec 2026 10:00:00 GMT')),5000);assert.equal(retryAfterMs('-2'),null);assert.equal(retryAfterMs('invalid'),null);assert.equal(retryAfterMs(null),null);});
+test('nested failure and rate limit codes',()=>{assert.equal(classifyCodexStreamFailure({type:'response.failed',response:{error:{code:'rate_limit_exceeded'}}}).status,429);assert.equal(classifyCodexStreamFailure({type:'error',code:'invalid_request_error'}).status,400);assert.equal(classifyCodexStreamFailure({type:'response.output_text.delta',delta:'server_is_overloaded'}),null);});
+test('startup peek extracts retry hint',async()=>{const e=new CodexExecutor();const p=await e._peekSseTransientError(res(created,overload));assert.equal(p.retryAfterMs,335000);assert.equal(p.startupOverload,true);});
+test('startup retry hint returns 503 without immediate replay on single account',async(t)=>{const e=new CodexExecutor();let calls=0;t.mock.method(BaseExecutor.prototype,'execute',async()=>{calls++;return {response:res(created,overload)}});const {response}=await e.execute({body:{input:'hi',model:'gpt-5.5'},model:'gpt-5.5',credentials:{availableAccountCount:1},stream:true});assert.equal(response.status,503);assert.equal(response.headers.get('retry-after'),'335');assert.equal(calls,1);const parsed=e.parseError(response,await response.text());assert.ok(parsed.resetsAtMs-Date.now()>330000);});
+test('startup peek commits output and preserves late error bytes without replay',async()=>{const e=new CodexExecutor();const p=await e._peekSseTransientError(res(created,delta+overload));assert.equal(p.matched,null);assert.equal(await new Response(p.replacementBody).text(),created+delta+overload);});
+test('HTTP retry hook skips immediate retry with explicit header',()=>{const e=new CodexExecutor();assert.equal(e.computeRetryDelay(new Response('',{status:503,headers:{'retry-after':'335'}}),1,2000),false);assert.equal(e.computeRetryDelay(new Response('',{status:503}),1,2000),2000);});

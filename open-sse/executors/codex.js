@@ -1,3 +1,4 @@
+import { codexRetryHint, retryAfterMs } from "../utils/codexStreamErrors.js";
 import { BaseExecutor } from "./base.js";
 import { CODEX_DEFAULT_INSTRUCTIONS } from "../config/codexInstructions.js";
 import { PROVIDERS } from "../config/providers.js";
@@ -293,7 +294,7 @@ function classifyCodexBootstrapFrame(frame) {
   const errorBody = extractCodexBootstrapErrorBody(payload, eventType);
   if (errorBody || eventType === "error" || eventType === "response.failed") {
     const matched = codexOverloadPattern(errorBody);
-    if (matched) return { kind: "overload", matched, message: extractSseErrorMessage(frame, matched) };
+    if (matched) return { kind: "overload", matched, message: extractSseErrorMessage(frame, matched), retryAfterMs: codexRetryHint(payload) };
     return { kind: "terminal" };
   }
   if (CODEX_SSE_HEARTBEAT_EVENT_TYPES.has(eventType)) return { kind: "heartbeat" };
@@ -301,7 +302,7 @@ function classifyCodexBootstrapFrame(frame) {
   return { kind: "output" };
 }
 
-function codexSseErrorResponse(status, message) {
+function codexSseErrorResponse(status, message, retryMs = null) {
   return new Response(JSON.stringify({
     error: {
       message,
@@ -310,7 +311,7 @@ function codexSseErrorResponse(status, message) {
     }
   }), {
     status,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(retryMs > 0 ? { "Retry-After": String(Math.ceil(retryMs / 1000)) } : {}) },
   });
 }
 
@@ -435,6 +436,13 @@ export class CodexExecutor extends BaseExecutor {
         }
         return result;
       }
+      // An explicit Retry-After is an instruction not to hammer the account.
+      // Return it immediately; the existing account loop records the cooldown.
+      if (peek.retryAfterMs > 0) {
+        console.warn(`[CODEX:RETRY] startup overload; retry-after=${Math.ceil(peek.retryAfterMs / 1000)}s; defer account`);
+        result.response = codexSseErrorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, peek.message || peek.matched, peek.retryAfterMs);
+        return result;
+      }
       if (peek.startupOverload && !singleAccount) {
         args.log?.warn?.("RETRY", `CODEX | SSE startup overload "${peek.message}" → account failover`);
         result.response = codexSseErrorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, peek.message || CODEX_MODEL_CAPACITY_MESSAGE);
@@ -452,8 +460,9 @@ export class CodexExecutor extends BaseExecutor {
       }
       attempt++;
       args.log?.debug?.("RETRY", `CODEX | SSE "${peek.matched}" retry ${attempt}/${attempts} after ${delayMs / 1000}s`);
-      dbg("CODEX", `SSE overloaded "${peek.matched}" → retry ${attempt}/${attempts} in ${delayMs}ms`);
+      console.warn(`[CODEX:RETRY] startup overload; attempt=${attempt}/${attempts}; delay=${delayMs}ms`);
       await new Promise(r => setTimeout(r, delayMs));
+      if (args.signal?.aborted) throw args.signal.reason || new DOMException("Request aborted", "AbortError");
     }
   }
 
@@ -476,6 +485,7 @@ export class CodexExecutor extends BaseExecutor {
     let message = null;
     let accountFallback = false;
     let startupOverload = false;
+    let retryMs = retryAfterMs(response.headers?.get?.("retry-after"));
     try {
       while (text.length < CODEX_SSE_PEEK_BYTES) {
         const { done, value } = await (isSse && buffersJson ? readResponsesJsonChunk(reader) : reader.read());
@@ -486,6 +496,7 @@ export class CodexExecutor extends BaseExecutor {
             if (classified?.kind === "overload") {
               matched = classified.matched;
               message = classified.message;
+              retryMs = Math.max(retryMs || 0, classified.retryAfterMs || 0) || null;
               startupOverload = true;
               accountFallback = CODEX_SSE_ACCOUNT_FALLBACK_PATTERNS.includes(matched);
             }
@@ -503,6 +514,7 @@ export class CodexExecutor extends BaseExecutor {
             if (classified.kind === "overload") {
               matched = classified.matched;
               message = classified.message;
+              retryMs = Math.max(retryMs || 0, classified.retryAfterMs || 0) || null;
               startupOverload = true;
               accountFallback = CODEX_SSE_ACCOUNT_FALLBACK_PATTERNS.includes(matched);
               release = true;
@@ -545,7 +557,7 @@ export class CodexExecutor extends BaseExecutor {
     if (matched) {
       try { await reader.cancel(); } catch { /* noop */ }
       try { reader.releaseLock(); } catch { /* noop */ }
-      return { matched, message: message || extractSseErrorMessage(text, matched), accountFallback, startupOverload, replacementBody: null };
+      return { matched, message: message || extractSseErrorMessage(text, matched), accountFallback, startupOverload, retryAfterMs: retryMs, replacementBody: null };
     }
 
     reader.releaseLock();
@@ -572,6 +584,11 @@ export class CodexExecutor extends BaseExecutor {
     return { matched: null, message: null, accountFallback: false, startupOverload: false, replacementBody };
   }
 
+  computeRetryDelay(response, attempt, defaultDelay) {
+    if ([429, 503].includes(response.status) && retryAfterMs(response.headers?.get?.("retry-after")) > 0) return false;
+    return defaultDelay;
+  }
+
   // Parse Codex usage_limit_reached to extract precise resetsAtMs; fallback to default otherwise
   parseError(response, bodyText) {
     if (response.status === 429 && bodyText) {
@@ -589,12 +606,19 @@ export class CodexExecutor extends BaseExecutor {
             resetsAtMs = now + err.resets_in_seconds * 1000;
           }
           if (resetsAtMs) {
-            return { status: 429, message: err.message || bodyText, resetsAtMs };
+            return { status: 429, message: err.message || bodyText, resetsAtMs: Math.max(resetsAtMs, Date.now() + (codexRetryHint(json, response.headers) || 0)) };
           }
         }
       } catch { /* fall through to default */ }
     }
-    return super.parseError(response, bodyText);
+    const base = super.parseError(response, bodyText);
+    if ([429, 503].includes(response.status)) {
+      let payload = null;
+      try { payload = JSON.parse(bodyText); } catch { /* header-only hint */ }
+      const wait = codexRetryHint(payload, response.headers);
+      if (wait > 0) return { ...base, message: payload?.error?.message || base.message, resetsAtMs: Date.now() + wait };
+    }
+    return base;
   }
 
   /**

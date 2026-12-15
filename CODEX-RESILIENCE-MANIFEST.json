@@ -1,0 +1,37 @@
+{
+  "base": "9router-reina-custom (3).zip",
+  "base_version": "0.6.2",
+  "replaced": [
+    "open-sse/executors/codex.js",
+    "open-sse/handlers/chatCore.js",
+    "open-sse/handlers/chatCore/requestDetail.js",
+    "open-sse/handlers/chatCore/streamingHandler.js",
+    "open-sse/translator/response/openai-responses.js",
+    "open-sse/utils/error.js",
+    "open-sse/utils/stream.js",
+    "src/sse/handlers/chat.js"
+  ],
+  "added": [
+    "CODEX-RESILIENCE-PATCH.md",
+    "open-sse/utils/codexStreamErrors.js",
+    "tests/codex-resilience/offline-loader.mjs",
+    "tests/codex-resilience/retry.test.mjs",
+    "tests/codex-resilience/stream.test.mjs",
+    "CODEX-RESILIENCE-MANIFEST.json"
+  ],
+  "sha256": {
+    "open-sse/executors/codex.js": "5ee64757011ddb572920bf561afc43af9b6fb9955ef4345d50565508e3838aca",
+    "open-sse/handlers/chatCore.js": "3699137135025e8337dd4ac57239604166a985b7c8c0a3bfa1c8f3eb804814ca",
+    "open-sse/handlers/chatCore/requestDetail.js": "4da13ca52892e0bdd7d537b490250eb13f59a82675de063a96bf6807a0598c58",
+    "open-sse/handlers/chatCore/streamingHandler.js": "35531137d0466b5b6d7a4b7475a9e604dee27ef34cd69d86a5f05545411edc9d",
+    "open-sse/translator/response/openai-responses.js": "6e3e5c4546c7d146081837b5b74d1a8eb8a3f51c75c70c019068eedff31f4a81",
+    "open-sse/utils/error.js": "f4aa4394904388c93739d7ea9740d7a21a38f46d8eac1a9467bbed2a8f0c7644",
+    "open-sse/utils/stream.js": "36c31c607e73a26d288a1bfd22134cdf9aaf3bc01ddc171c56358f77b5f5bc6e",
+    "src/sse/handlers/chat.js": "754ac198f2c3540638d98c4aa3e3e1fa5bd507923a8d4de6155dc92ff2d9440a",
+    "CODEX-RESILIENCE-PATCH.md": "57aacc15abe210608472b19840ea3e061235ecb3117f38e4665d6301752314ee",
+    "open-sse/utils/codexStreamErrors.js": "504ec0adfa1e1d5193e540350a285d2b106dc4cbb6c716061638479584a672da",
+    "tests/codex-resilience/offline-loader.mjs": "ec0086443359c219164d4820c3d10e5568524d601ced11449c2e7c830bd5fc01",
+    "tests/codex-resilience/retry.test.mjs": "f2e3eddff9601baa8f7d6eecfb40692cc6fe25b7761b9514a23211d9e9942ca5",
+    "tests/codex-resilience/stream.test.mjs": "eab2311600045ebf60f6278baf0f420a23caad1917d50cfe892fef6d812842f4"
+  }
+}

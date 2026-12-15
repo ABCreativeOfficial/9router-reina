@@ -293,6 +293,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   }
 
   const { provider, model } = modelInfo;
+  const errorEnvelope = provider === "codex" && detectFormatByEndpoint(request?.url ? new URL(request.url).pathname : clientRawRequest?.endpoint || "", body) === "claude" ? "anthropic" : "openai";
 
   // Routing shown in the unified "▶" line (client model → provider/model)
 
@@ -314,7 +315,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         const errorMsg = lastError || credentials.lastError || "Unavailable";
         const status = HTTP_STATUS.SERVICE_UNAVAILABLE;
         log.warn("CHAT", `[${provider}/${model}] ${errorMsg} (${credentials.retryAfterHuman})`);
-        return unavailableResponse(status, `[${provider}/${model}] ${errorMsg}`, credentials.retryAfter, credentials.retryAfterHuman, lastHeaders);
+        return unavailableResponse(status, `[${provider}/${model}] ${errorMsg}`, credentials.retryAfter, credentials.retryAfterHuman, lastHeaders, errorEnvelope);
       }
       if (excludeConnectionIds.size === 0) {
         const policyReason = await describeNoEligibleAccountForModel(provider, model);
@@ -326,7 +327,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         return errorResponse(HTTP_STATUS.NOT_FOUND, `No active credentials for provider: ${provider}`);
       }
       log.warn("CHAT", "No more accounts available", { provider });
-      return errorResponse(lastStatus || HTTP_STATUS.SERVICE_UNAVAILABLE, lastError || "All accounts unavailable", lastHeaders);
+      return errorResponse(lastStatus || HTTP_STATUS.SERVICE_UNAVAILABLE, lastError || "All accounts unavailable", lastHeaders, errorEnvelope);
     }
 
     // Account selection shown in the unified "▶" line (acc:...)
@@ -388,6 +389,12 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
           testStatus: "active"
         });
       },
+      onStreamFailure: provider === "codex" ? async (failure) => {
+        // Only future requests use the existing account/model cooldown. Never replay
+        // a turn whose tool call or text may already have reached Claude Code.
+        const reset = failure.retryAfterMs > 0 ? Date.now() + failure.retryAfterMs : null;
+        await markAccountUnavailable(credentials.connectionId, failure.status, failure.code, provider, model, reset);
+      } : null,
       onRequestSuccess: async () => {
         await clearAccountError(credentials.connectionId, credentials, model);
         // "Consecutive" strikes: a success clears the breaker for this pair.

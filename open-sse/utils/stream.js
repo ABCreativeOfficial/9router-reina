@@ -1,3 +1,4 @@
+import { CodexSseFrames, classifyCodexStreamFailure, disconnectedCodexFailure, codexFailureSse } from "./codexStreamErrors.js";
 import { translateResponse, initState } from "../translator/index.js";
 import { FORMATS } from "../translator/formats.js";
 import { PROVIDERS } from "../config/providers.js";
@@ -58,9 +59,10 @@ export function createSSEStream(options = {}) {
     connectionId = null,
     body = null,
     onStreamComplete = null,
-    onTerminal = null,
     apiKey = null,
-    credentials = null
+    credentials = null,
+    upstreamHeaders = null,
+    onPendingDone = null
   } = options;
 
   let buffer = "";
@@ -100,6 +102,17 @@ export function createSSEStream(options = {}) {
   let streamDoneSent = false;  // track duplicate [DONE] across transform + flush
   let finalized = false;
   let completionFlushTimer = null;
+  const codexFrames = provider === "codex" && (targetFormat === FORMATS.OPENAI_RESPONSES || mode === STREAM_MODE.PASSTHROUGH) ? new CodexSseFrames() : null;
+  let codexCompleted = false;
+  let codexFailure = null;
+  let pendingDone = false;
+  const finishPending = (failed = false) => {
+    if (pendingDone) return;
+    pendingDone = true;
+    if (onPendingDone) onPendingDone(failed);
+    else trackPendingRequest(model, provider, connectionId, false, failed);
+  };
+  const codexClientFormat = mode === STREAM_MODE.PASSTHROUGH ? FORMATS.OPENAI_RESPONSES : sourceFormat;
 
   // Lane quirk: upstream streams thinking under the OpenRouter aliases
   // (`reasoning` / `reasoning_details[]`) instead of reasoning_content — OpenCode
@@ -113,17 +126,19 @@ export function createSSEStream(options = {}) {
     if (completionFlushTimer) { clearTimeout(completionFlushTimer); completionFlushTimer = null; }
     if (finalized) return;
     finalized = true;
-    onTerminal?.();
+    if (codexFrames) finishPending(!!codexFailure);
 
     const isPassthrough = mode === STREAM_MODE.PASSTHROUGH;
     let finalUsage = isPassthrough ? usage : state?.usage;
 
-    if (!hasValidUsage(finalUsage) && totalContentLength > 0) {
+    if (!codexFailure && !hasValidUsage(finalUsage) && totalContentLength > 0) {
       finalUsage = estimateUsage(body, totalContentLength, isPassthrough ? FORMATS.OPENAI : sourceFormat);
       if (isPassthrough) usage = finalUsage; else state.usage = finalUsage;
     }
 
-    if (hasValidUsage(finalUsage)) {
+    if (codexFailure) {
+      appendRequestLog({ model, provider, connectionId, tokens: finalUsage || null, status: `FAILED ${codexFailure.status}` }).catch(() => {});
+    } else if (hasValidUsage(finalUsage)) {
       logUsage(isPassthrough ? provider : (state?.provider || targetFormat), finalUsage, model, connectionId, apiKey);
     } else {
       appendRequestLog({ model, provider, connectionId, tokens: null, status: "200 OK" }).catch(() => { });
@@ -132,7 +147,8 @@ export function createSSEStream(options = {}) {
     if (onStreamComplete) {
       onStreamComplete({
         content: accumulatedContent,
-        thinking: accumulatedThinking
+        thinking: accumulatedThinking,
+        ...(codexFailure ? { error: codexFailure } : {})
       }, finalUsage, ttftAt);
     }
   };
@@ -151,12 +167,19 @@ export function createSSEStream(options = {}) {
     finalizeStream();
   };
 
-  return new TransformStream({
-    transform(chunk, controller) {
-      if (!ttftAt) ttftAt = Date.now();
-      const text = decoder.decode(chunk, { stream: true });
+  const emitCodexFailure = (failure, controller, terminate = false) => {
+    if (codexFailure || codexCompleted) return;
+    codexFailure = failure;
+    const output = codexFailureSse(failure, codexClientFormat);
+    reqLogger?.appendConvertedChunk?.(output);
+    controller.enqueue(sharedEncoder.encode(output));
+    if (!onStreamComplete) console.error(`[CODEX:SSE_ERROR] ${model || "unknown"} status=${failure.status} code=${failure.code}`);
+    finalizeStream();
+    if (terminate) controller.terminate(); // close downstream, cancel upstream; never replay partial tools
+  };
+
+  const processText = (text, controller) => {
       buffer += text;
-      reqLogger?.appendProviderChunk?.(text);
 
       const lines = buffer.split("\n");
       buffer = lines.pop() || "";
@@ -185,7 +208,7 @@ export function createSSEStream(options = {}) {
           // Upstream already sent the sentinel; flush() must not append a second one.
           if (trimmed.startsWith("data:") && trimmed.slice(5).trim() === "[DONE]") {
             streamDoneSent = true;
-            onTerminal?.();
+            finishPending();
           }
 
           if (trimmed.startsWith("data:") && trimmed.slice(5).trim() !== "[DONE]") {
@@ -282,7 +305,7 @@ export function createSSEStream(options = {}) {
                 usage = mergeUsage(usage, extracted);
               }
 
-              if (parsed?.type === CLAUDE_MESSAGE_STOP) onTerminal?.();
+              if (parsed?.type === CLAUDE_MESSAGE_STOP) finishPending();
               responsesTerminal = isOpenAIResponsesTerminalEvent(currentOpenAIResponsesEvent, parsed);
 
               const isFinishChunk = parsed.choices?.[0]?.finish_reason;
@@ -320,7 +343,7 @@ export function createSSEStream(options = {}) {
           reqLogger?.appendConvertedChunk?.(output);
           controller.enqueue(sharedEncoder.encode(output));
           // Responses clients (codex CLI) close on response.completed instead of [DONE]
-          if (responsesTerminal) finalizeStream();
+          if (responsesTerminal && !codexFrames) finalizeStream();
           continue;
         }
 
@@ -337,12 +360,12 @@ export function createSSEStream(options = {}) {
           ? getOpenAIResponsesEventName(currentOpenAIResponsesEvent, parsed)
           : null;
 
-        if (isOpenAIResponsesStream && isOpenAIResponsesTerminalEvent(openAIResponsesEventName, parsed)) {
+        if (isOpenAIResponsesStream && (isOpenAIResponsesTerminalEvent(openAIResponsesEventName, parsed) || (codexFrames && openAIResponsesEventName === "response.incomplete"))) {
           openAIResponsesTerminalSeen = true;
         }
 
         // Stop the activity indicator without closing the transport or finalizing usage early.
-        if (parsed.done || parsed.type === CLAUDE_MESSAGE_STOP || openAIResponsesTerminalSeen) onTerminal?.();
+        if (parsed.done || parsed.type === CLAUDE_MESSAGE_STOP || openAIResponsesTerminalSeen) finishPending();
 
         // For Ollama: done=true is the final chunk with finish_reason/usage, must translate
         // For other formats: done=true is the [DONE] sentinel, skip
@@ -423,7 +446,7 @@ export function createSSEStream(options = {}) {
           currentOpenAIResponsesEvent = null;
           sseEmittedCount++;
           // Responses clients (codex) close on response.completed instead of [DONE]
-          if (openAIResponsesTerminalSeen) finalizeStream();
+          if (openAIResponsesTerminalSeen && !codexFrames) finalizeStream();
           continue;
         }
 
@@ -465,7 +488,7 @@ export function createSSEStream(options = {}) {
             controller.enqueue(sharedEncoder.encode(output));
             if (item.type === CLAUDE_MESSAGE_STOP ||
                 (sourceFormat === FORMATS.OPENAI_RESPONSES && isOpenAIResponsesTerminalEvent(item.event, item.data ?? item))) {
-              onTerminal?.();
+              finishPending();
             }
             sseEmittedCount++;
           }
@@ -483,14 +506,39 @@ export function createSSEStream(options = {}) {
           }, PENDING_COMPLETION_FLUSH_MS);
         }
       }
+  };
+  const processCodexFrames = (text, controller, eof = false) => {
+    if (codexFailure) return;
+    for (const frame of codexFrames.push(text, eof)) {
+      const failure = classifyCodexStreamFailure(frame.payload, frame.event, upstreamHeaders);
+      if (failure && !codexCompleted) { emitCodexFailure(failure, controller, !eof); return; }
+      if (codexCompleted && (failure || frame.payload)) continue;
+      if (frame.done && !codexCompleted) { emitCodexFailure(disconnectedCodexFailure(), controller, !eof); return; }
+      const event = frame.event || frame.payload?.type;
+      const completed = frame.payload && typeof frame.payload === "object" && !Array.isArray(frame.payload) && (event === "response.completed" || event === "response.done" || event === "response.incomplete");
+      processText(frame.text, controller);
+      if (completed) { codexCompleted = true; finalizeStream(); }
+    }
+  };
+  return new TransformStream({
+    transform(chunk, controller) {
+      if (!ttftAt) ttftAt = Date.now();
+      const text = decoder.decode(chunk, { stream: true });
+      reqLogger?.appendProviderChunk?.(text);
+      if (codexFrames) processCodexFrames(text, controller);
+      else processText(text, controller);
     },
-
     flush(controller) {
       const evtSummary = Object.entries(eventTypeCounts).map(([k, v]) => `${k}=${v}`).join(",") || "none";
       dbg("SSE", `flush | provider=${provider} | model=${model} | recvLines=${sseLineCount} | emitted=${sseEmittedCount} | events=[${evtSummary}]`);
+      if (!codexFrames) finishPending();
       try {
         const remaining = decoder.decode();
-        if (remaining) buffer += remaining;
+        if (codexFrames) {
+          processCodexFrames(remaining, controller, true);
+          if (codexFailure) return;
+          if (!codexCompleted) { emitCodexFailure(disconnectedCodexFailure(), controller); return; }
+        } else if (remaining) buffer += remaining;
 
         if (mode === STREAM_MODE.PASSTHROUGH) {
           // An unterminated trailing "data: [DONE]" is the upstream sentinel: don't
@@ -596,6 +644,7 @@ export function createSSEStream(options = {}) {
 
         finalizeStream();
       } catch (error) {
+        if (codexFrames && !codexCompleted && !codexFailure) { emitCodexFailure(disconnectedCodexFailure(), controller); return; }
         console.log("Error in flush:", error);
         finalizeStream();
       }
@@ -603,7 +652,7 @@ export function createSSEStream(options = {}) {
   });
 }
 
-export function createSSETransformStreamWithLogger(targetFormat, sourceFormat, provider = null, reqLogger = null, toolNameMap = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, customToolNames = null, credentials = null, onTerminal = null) {
+export function createSSETransformStreamWithLogger(targetFormat, sourceFormat, provider = null, reqLogger = null, toolNameMap = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, customToolNames = null, credentials = null, streamOptions = {}) {
   return createSSEStream({
     mode: STREAM_MODE.TRANSLATE,
     targetFormat,
@@ -616,13 +665,13 @@ export function createSSETransformStreamWithLogger(targetFormat, sourceFormat, p
     connectionId,
     body,
     onStreamComplete,
-    onTerminal,
     apiKey,
-    credentials
+    credentials,
+    ...streamOptions
   });
 }
 
-export function createPassthroughStreamWithLogger(provider = null, reqLogger = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, toolNameMap = null, onTerminal = null) {
+export function createPassthroughStreamWithLogger(provider = null, reqLogger = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, toolNameMap = null, streamOptions = {}) {
   return createSSEStream({
     mode: STREAM_MODE.PASSTHROUGH,
     provider,
@@ -632,7 +681,7 @@ export function createPassthroughStreamWithLogger(provider = null, reqLogger = n
     connectionId,
     body,
     onStreamComplete,
-    onTerminal,
-    apiKey
+    apiKey,
+    ...streamOptions
   });
 }

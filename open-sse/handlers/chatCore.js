@@ -67,7 +67,7 @@ export function stripContinuityFields(body) {
   return body;
 }
 
-export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, customPromptPairs, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides }) {
+export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onStreamFailure, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides }) {
   const { provider, model } = modelInfo;
   const newApiChat = isNewApiChat(provider, credentials);
   const requestStartTime = Date.now();
@@ -397,16 +397,24 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   const executor = getExecutor(provider);
   const pending = trackPendingRequest(model, provider, connectionId, true);
-  const trackDone = () => pending?.finish();
   appendRequestLog({ model, provider, connectionId, status: "PENDING" }).catch(() => { });
 
   const msgCount = translatedBody.messages?.length || translatedBody.input?.length || translatedBody.contents?.length || translatedBody.request?.contents?.length || 0;
   log?.debug?.("REQUEST", `${provider.toUpperCase()} | ${model} | ${msgCount} msgs`);
 
+  let codexPendingDone = false;
+  const finishCodexPending = (error = false) => {
+    if (codexPendingDone) return;
+    codexPendingDone = true;
+    trackPendingRequest(model, provider, connectionId, false, error);
+  };
   const streamController = createStreamController({
-    onDisconnect,
-    onFinish: trackDone,
-    onActivity: pending?.touch,
+    onDisconnect: (reason) => {
+      if (provider === "codex") finishCodexPending();
+      else trackPendingRequest(model, provider, connectionId, false);
+      if (onDisconnect) onDisconnect(reason);
+    },
+    onError: () => provider === "codex" ? finishCodexPending(true) : trackPendingRequest(model, provider, connectionId, false),
     log, provider, model, reqTag
   });
 
@@ -641,19 +649,20 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       log.errorLine(reqTag, "✗", `ERROR ${statusCode} · ${provider}/${model} · ${Date.now() - requestStartTime}ms${urlStr}\n    ${errMsg}`);
     }
     reqLogger.logError(new Error(clientError), finalBody || translatedBody);
+    const codexClaude = provider === "codex" && sourceFormat === FORMATS.CLAUDE;
     return createErrorResult(
       statusCode,
       isCodeBuddyContextOverflow ? clientError : errMsg,
       resetsAtMs,
       upstreamResponseHeaders(providerResponse.headers),
-      isCodeBuddyContextOverflow && sourceFormat === FORMATS.CLAUDE ? "anthropic" : "openai",
+      (isCodeBuddyContextOverflow && sourceFormat === FORMATS.CLAUDE) || codexClaude ? "anthropic" : "openai",
       isCodeBuddyContextOverflow ? { contextOverflow: true, inputTokens: contextInputTokens, contextLimit } : {},
     );
   }
 
-  const sharedCtx = { preserveReasoning: newApiChat, provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, pxpipe: pxpipeSummary, reqTag, log };
+  const sharedCtx = { preserveReasoning: newApiChat, provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, onStreamFailure, pxpipe: pxpipeSummary, reqTag, log };
   const appendLog = (extra) => appendRequestLog({ model, provider, connectionId, ...extra }).catch(() => { });
-  pending?.touch();
+  const trackDone = () => provider === "codex" ? finishCodexPending() : trackPendingRequest(model, provider, connectionId, false);
 
   // Provider forced streaming but client wants JSON. The Responses wire always
   // streams upstream (openaiToOpenAIResponsesRequest pins stream:true), so a
@@ -673,16 +682,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   // Streaming response
   const { onStreamComplete, streamDetailId } = buildOnStreamComplete({ ...sharedCtx });
-  try {
-    return await handleStreamingResponse({
-      ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, userAgent,
-      reqLogger, toolNameMap, customToolNames, streamController, streamDetailId, credentials,
-      onStreamComplete, onTerminal: trackDone,
-    });
-  } catch (error) {
-    pending?.finish(true);
-    throw error;
-  }
+  return handleStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, userAgent, reqLogger, toolNameMap, customToolNames, streamController, onStreamComplete, streamDetailId, credentials, onPendingDone: provider === "codex" ? finishCodexPending : null });
 }
 
 export function isTokenExpiringSoon(expiresAt, bufferMs = 5 * 60 * 1000) {

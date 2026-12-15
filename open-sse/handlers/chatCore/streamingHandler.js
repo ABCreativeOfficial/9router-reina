@@ -1,3 +1,4 @@
+import { codexFailureSse, disconnectedCodexFailure } from "../../utils/codexStreamErrors.js";
 import { FORMATS } from "../../translator/formats.js";
 import { needsTranslation } from "../../translator/index.js";
 import { createSSETransformStreamWithLogger, createPassthroughStreamWithLogger } from "../../utils/stream.js";
@@ -9,7 +10,7 @@ import { buildAbortedResponsesTerminalBytes } from "../../utils/responsesStreamH
 import { buildStreamErrorBytes } from "../../utils/streamHelpers.js";
 import { CODEBUDDY_STREAM_ERROR_MARKER } from "../../config/errorConfig.js";
 import { buildRequestDetail, extractRequestConfig, saveUsageStats, formatDoneLine } from "./requestDetail.js";
-import { saveRequestDetail } from "@/lib/usageDb.js";
+import { saveRequestDetail, appendRequestLog } from "@/lib/usageDb.js";
 import { SSE_HEADERS_CORS as SSE_HEADERS } from "../../utils/sseConstants.js";
 import { upstreamResponseHeaders } from "../../utils/upstreamHeaders.js";
 import { dbg } from "../../utils/debugLog.js";
@@ -27,7 +28,7 @@ const CODEX_SOURCE_TO_TARGET = {
 /**
  * Determine which SSE transform stream to use based on provider/format.
  */
-function buildTransformStream({ provider, sourceFormat, targetFormat, userAgent, reqLogger, toolNameMap, customToolNames, model, connectionId, body, onStreamComplete, onTerminal, apiKey, credentials }) {
+function buildTransformStream({ provider, sourceFormat, targetFormat, userAgent, reqLogger, toolNameMap, customToolNames, model, connectionId, body, onStreamComplete, apiKey, credentials, streamOptions }) {
   const isDroidCLI = userAgent?.toLowerCase().includes("droid") || userAgent?.toLowerCase().includes("codex-cli");
   // Responses-API providers (e.g. codex) emit Responses SSE → translate into client format
   const isResponsesProvider = PROVIDERS[provider]?.format === FORMATS.OPENAI_RESPONSES;
@@ -35,24 +36,25 @@ function buildTransformStream({ provider, sourceFormat, targetFormat, userAgent,
 
   if (needsCodexTranslation) {
     const codexTarget = CODEX_SOURCE_TO_TARGET[sourceFormat] || FORMATS.OPENAI;
-    return createSSETransformStreamWithLogger(FORMATS.OPENAI_RESPONSES, codexTarget, provider, reqLogger, toolNameMap, model, connectionId, body, onStreamComplete, apiKey, customToolNames, credentials, onTerminal);
+    return createSSETransformStreamWithLogger(FORMATS.OPENAI_RESPONSES, codexTarget, provider, reqLogger, toolNameMap, model, connectionId, body, onStreamComplete, apiKey, customToolNames, credentials, streamOptions);
   }
 
   if (needsTranslation(targetFormat, sourceFormat)) {
-    return createSSETransformStreamWithLogger(targetFormat, sourceFormat, provider, reqLogger, toolNameMap, model, connectionId, body, onStreamComplete, apiKey, customToolNames, credentials, onTerminal);
+    return createSSETransformStreamWithLogger(targetFormat, sourceFormat, provider, reqLogger, toolNameMap, model, connectionId, body, onStreamComplete, apiKey, customToolNames, credentials, streamOptions);
   }
 
   // The passthrough path has no format translation, so the fingerprint's tool
   // rename map (read -> read_client) has to be handed over explicitly —
   // otherwise the client receives a call to a tool it never declared (#4986).
-  return createPassthroughStreamWithLogger(provider, reqLogger, model, connectionId, body, onStreamComplete, apiKey, toolNameMap, onTerminal);
+  return createPassthroughStreamWithLogger(provider, reqLogger, model, connectionId, body, onStreamComplete, apiKey, toolNameMap, streamOptions);
 }
 
 /**
  * Handle streaming response — pipe provider SSE through transform stream to client.
  */
-export async function handleStreamingResponse({ preserveReasoning = false, providerResponse, provider, model, sourceFormat, targetFormat, userAgent, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, reqLogger, toolNameMap, customToolNames, streamController, onStreamComplete, onTerminal, streamDetailId, pxpipe, reqTag, log, credentials }) {
-  if (onRequestSuccess) {
+export async function handleStreamingResponse({ preserveReasoning = false, providerResponse, provider, model, sourceFormat, targetFormat, userAgent, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, reqLogger, toolNameMap, customToolNames, streamController, onStreamComplete, streamDetailId, pxpipe, reqTag, log, credentials, onPendingDone }) {
+  const isCodex = provider === "codex" && targetFormat === FORMATS.OPENAI_RESPONSES;
+  if (!isCodex && onRequestSuccess) {
     Promise.resolve()
       .then(onRequestSuccess)
       .catch(err => {
@@ -74,18 +76,20 @@ export async function handleStreamingResponse({ preserveReasoning = false, provi
   // ndjson are still an anomaly and stay blocked like HTML error pages.
   const isOllamaNdjson = upstreamContentType.includes('application/x-ndjson')
     && PROVIDERS[provider]?.format === FORMATS.OLLAMA;
-  if (upstreamContentType && !isOllamaNdjson && !upstreamContentType.includes('text/event-stream') && !upstreamContentType.includes('application/json')) {
+  if (upstreamContentType && !isOllamaNdjson && !upstreamContentType.includes('text/event-stream') && (isCodex || !upstreamContentType.includes('application/json'))) {
     const bodyText = await providerResponse.text().catch(() => '');
     const titleMatch = bodyText.match(/<title>([^<]+)<\/title>/i);
     const sanitizedTitle = (titleMatch?.[1] || '').replace(/<[^>]*>/g, '').replace(/[\r\n]+/g, ' ').trim().slice(0, 160);
     const shortMsg = sanitizedTitle
       || (bodyText.length < 200 ? bodyText.replace(/<[^>]*>/g, '').trim().slice(0, 160) : `Upstream returned non-SSE response (${upstreamContentType})`);
-    const status = providerResponse.status || 502;
+    const status = isCodex && providerResponse.ok ? 502 : providerResponse.status || 502;
     if (log?.errorLine) log.errorLine(reqTag, "✗", `BLOCKED ${status} · ${provider}/${model} · non-SSE (${upstreamContentType})\n    ${shortMsg}`);
     else console.warn(`[STREAM] ${provider} | ${model} | blocked pipe: ${shortMsg} [${status}]`);
     streamController?.handleError?.(new Error(`upstream non-SSE: ${status}`));
+    if (isCodex) onStreamComplete?.({ error: { ...disconnectedCodexFailure(), code: "upstream_non_sse", message: "Upstream returned a non-SSE response", status }, transportFailure: true }, null, null);
     return {
       success: false,
+      ...(isCodex ? { status, error: shortMsg } : {}),
       response: new Response(JSON.stringify({ error: { message: `[${status}]: ${shortMsg}` } }), {
         status,
         headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
@@ -93,20 +97,39 @@ export async function handleStreamingResponse({ preserveReasoning = false, provi
     };
   }
 
-  const transformStream = buildTransformStream({ provider, sourceFormat, targetFormat, userAgent, reqLogger, toolNameMap, customToolNames, model, connectionId, body, onStreamComplete, onTerminal, apiKey, credentials });
+  let settled = false;
+  const complete = (content, usage, ttft) => {
+    if (settled) return;
+    settled = true;
+    onStreamComplete?.(content, usage, ttft);
+  };
+  const transformStream = buildTransformStream({ provider, sourceFormat, targetFormat, userAgent, reqLogger, toolNameMap, customToolNames, model, connectionId, body, onStreamComplete: isCodex ? complete : onStreamComplete, apiKey, credentials, streamOptions: isCodex ? { upstreamHeaders: providerResponse.headers, onPendingDone } : {} });
 
   // Terminal bytes when the stream aborts after HTTP 200 was already sent, so the
   // client sees a real error instead of a silently truncated stream.
   // Responses passthrough keeps its own response.failed shape; every other client
   // format gets the OpenAI error frame + [DONE], or `event: error` for Claude.
   const isResponsesPassthrough = sourceFormat === FORMATS.OPENAI_RESPONSES && targetFormat === FORMATS.OPENAI_RESPONSES;
-  const onAbortTerminal = isResponsesPassthrough
+  const onAbortTerminal = isCodex ? (message) => {
+    if (settled) return null;
+    const failure = { ...disconnectedCodexFailure(), status: message === "stream stall timeout" ? 504 : 502 };
+    complete({ error: failure, transportFailure: true }, null, null);
+    onPendingDone?.(true);
+    return new TextEncoder().encode(codexFailureSse(failure, sourceFormat));
+  } : isResponsesPassthrough
     ? buildAbortedResponsesTerminalBytes
     : (message) => buildStreamErrorBytes(
       provider === "codebuddy-intl" ? HTTP_STATUS.BAD_GATEWAY : HTTP_STATUS.GATEWAY_TIMEOUT,
       provider === "codebuddy-intl" ? CODEBUDDY_STREAM_ERROR_MARKER : message, sourceFormat);
   const stallTimeoutMs = PROVIDERS[provider]?.stallTimeoutMs || STREAM_STALL_TIMEOUT_MS;
-  const transformedBody = pipeWithDisconnect(providerResponse, transformStream, streamController, onAbortTerminal, stallTimeoutMs);
+  const trackedController = isCodex ? {
+    ...streamController,
+    handleDisconnect(reason) {
+      if (!settled) complete({ error: { ...disconnectedCodexFailure(), code: "client_cancelled", status: 499, message: "Client cancelled the stream" }, transportFailure: true }, null, null);
+      streamController.handleDisconnect(reason);
+    },
+  } : streamController;
+  const transformedBody = pipeWithDisconnect(providerResponse, transformStream, trackedController, onAbortTerminal, stallTimeoutMs);
 
   // Client-facing liveness only. This wraps the TRANSLATED stream, so heartbeats
   // land between complete client events and never inside a frame, and it is
@@ -123,7 +146,7 @@ export async function handleStreamingResponse({ preserveReasoning = false, provi
     },
   });
 
-  saveRequestDetail(buildRequestDetail({
+  if (!isCodex) saveRequestDetail(buildRequestDetail({
     metadataOnly: preserveReasoning, provider, model, connectionId,
     latency: { ttft: 0, total: Date.now() - requestStartTime },
     tokens: { prompt_tokens: 0, completion_tokens: 0 },
@@ -146,10 +169,16 @@ export async function handleStreamingResponse({ preserveReasoning = false, provi
 /**
  * Build onStreamComplete callback for streaming usage tracking.
  */
-export function buildOnStreamComplete({ preserveReasoning = false, provider, model, connectionId, apiKey, requestStartTime, body, stream, finalBody, translatedBody, clientRawRequest, pxpipe, reqTag, log }) {
+export function buildOnStreamComplete({ preserveReasoning = false, provider, model, connectionId, apiKey, requestStartTime, body, stream, finalBody, translatedBody, clientRawRequest, pxpipe, reqTag, log, onRequestSuccess, onStreamFailure }) {
   const streamDetailId = `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
 
+  let codexSettled = false;
   const onStreamComplete = (contentObj, usage, ttftAt) => {
+    const failed = provider === "codex" ? contentObj?.error : null;
+    if (provider === "codex") {
+      if (codexSettled) return;
+      codexSettled = true;
+    }
     const latency = {
       ttft: ttftAt ? ttftAt - requestStartTime : Date.now() - requestStartTime,
       total: Date.now() - requestStartTime
@@ -164,13 +193,25 @@ export function buildOnStreamComplete({ preserveReasoning = false, provider, mod
       request: extractRequestConfig(body, stream),
       providerRequest: finalBody || translatedBody || null,
       providerResponse: safeContent,
-      response: { content: safeContent, thinking: safeThinking, type: "streaming" },
+      response: failed ? { type: "streaming", error: failed.message, code: failed.code, status: failed.status, retryAfterMs: failed.retryAfterMs, content: safeContent, thinking: safeThinking } : { content: safeContent, thinking: safeThinking, type: "streaming" },
       pxpipe,
-      status: "success"
+      status: failed ? "error" : "success"
     }, { id: streamDetailId })).catch(err => {
       console.error("[RequestDetail] Failed to update streaming content:", err.message);
     });
 
+    if (failed) {
+      const retry = failed.retryAfterMs > 0 ? ` · retryAfter=${Math.ceil(failed.retryAfterMs / 1000)}s` : "";
+      const line = `SSE_ERROR ${failed.status} · ${provider}/${model} · code=${failed.code}${retry} · ${latency.total}ms · no stream replay`;
+      if (log?.errorLine) log.errorLine(reqTag, "✗", line);
+      else console.error(`[CODEX] ${line}`);
+      if (contentObj?.transportFailure) appendRequestLog({ provider, model, connectionId, status: `FAILED ${failed.status}` }).catch(() => {});
+      if (failed.transient && onStreamFailure) Promise.resolve().then(() => onStreamFailure(failed)).catch(() => console.error("[CODEX] Failed to record upstream cooldown"));
+      // Do not bill estimated partial usage or emit a successful DONE summary.
+      if (usage && !usage.estimated) saveUsageStats({ provider, model, tokens: usage, connectionId, apiKey, endpoint: clientRawRequest?.endpoint, silent: true, status: "error" });
+      return;
+    }
+    if (provider === "codex" && onRequestSuccess) Promise.resolve().then(onRequestSuccess).catch(() => console.error("[CODEX] Failed to clear account error"));
     // Persist stream usage to DB (no console line; the "📊 done" line below is authoritative)
     saveUsageStats({ provider, model, tokens: usage, connectionId, apiKey, endpoint: clientRawRequest?.endpoint, label: "STREAM USAGE", silent: true });
     if (log?.line) log.line(reqTag, "📊", formatDoneLine({ usage, latency }));
