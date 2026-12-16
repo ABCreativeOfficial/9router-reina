@@ -191,6 +191,7 @@ export function parseSSEToOpenAIResponse(rawSSE, fallbackModel) {
  * Supports both Codex/Responses API SSE and standard Chat Completions SSE.
  */
 export async function handleForcedSSEToJson(options) {
+  const { providerResponse, provider } = options;
   const contentType = providerResponse.headers.get("content-type") || "";
   const isSSE = contentType.includes("text/event-stream") || (contentType === "" && isResponsesProvider(provider));
   if (!isSSE) return null; // not handled here
