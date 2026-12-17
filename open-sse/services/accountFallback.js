@@ -1,3 +1,4 @@
+import { isXingchiClientNotAllowed } from "../utils/xingchiPermission.js";
 import { ERROR_RULES, BACKOFF_CONFIG, TRANSIENT_COOLDOWN_MS, CODEBUDDY_CONTEXT_OVERFLOW_MARKER, CODEBUDDY_STREAM_ERROR_MARKER, CODEBUDDY_REQUEST_REJECTED_MARKER } from "../config/errorConfig.js";
 
 /**
@@ -32,6 +33,10 @@ export function getQuotaCooldown(backoffLevel = 0) {
  * connection instead of the model that happened to surface the error.
  */
 export function checkFallbackError(status, errorText, backoffLevel = 0, provider = null) {
+  // Explicit client-policy refusal: no account rotation, no combo replay, no cooldown.
+  if (isXingchiClientNotAllowed(provider, status, errorText)) {
+    return { shouldFallback: false, cooldownMs: 0 };
+  }
   const lowerError = errorText
     ? (typeof errorText === "string" ? errorText : JSON.stringify(errorText)).toLowerCase()
     : "";

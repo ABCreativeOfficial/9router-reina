@@ -403,6 +403,8 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     });
 
     if (result.success) return result.response;
+    // A client-policy refusal is terminal for the request, not a credential lock.
+    if (provider === "xingchi" && result.xingchiClientDenied === true) return result.response;
     // Context overflow is request-scoped even if its text mentions capacity/quota;
     // never refresh, account-rotate, or persist a health lock for it.
     if (provider === "codebuddy-intl" && result.contextOverflow === true) return result.response;

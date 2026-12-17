@@ -13,6 +13,7 @@ import { createRequestLogger } from "../utils/requestLogger.js";
 import { getModelTargetFormat, getModelSupportedFormats, getModelStrip, getModelUpstreamId, getModelType, PROVIDER_ID_TO_ALIAS } from "../config/providerModels.js";
 import { PROVIDERS } from "../config/providers.js";
 import { createErrorResult, parseUpstreamError, formatProviderError } from "../utils/error.js";
+import { isXingchiClientNotAllowed } from "../utils/xingchiPermission.js";
 import { upstreamResponseHeaders } from "../utils/upstreamHeaders.js";
 import { HTTP_STATUS, TOKEN_SAVER_HEADER } from "../config/runtimeConfig.js";
 import { handleBypassRequest } from "../utils/bypassHandler.js";
@@ -555,7 +556,15 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     }
   }
 
-  if (accountRestricted) {
+  let xingchiClientDenied = false;
+  if (provider === "xingchi" && providerResponse.status === HTTP_STATUS.FORBIDDEN) {
+    try { xingchiClientDenied = isXingchiClientNotAllowed(provider, providerResponse.status, await providerResponse.clone().text()); }
+    catch { /* preserve original upstream response */ }
+  }
+
+  if (xingchiClientDenied) {
+    log?.warn?.("TOKEN", "XINGCHI | client_not_allowed; skipping token refresh and replay");
+  } else if (accountRestricted) {
     log?.warn?.("TOKEN", `${provider.toUpperCase()} | account restricted upstream, skipping refresh`);
   } else if (
     !contextOverflow && !executor.noAuth
@@ -650,6 +659,12 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     }
     reqLogger.logError(new Error(clientError), finalBody || translatedBody);
     const codexClaude = provider === "codex" && sourceFormat === FORMATS.CLAUDE;
+    if (xingchiClientDenied || isXingchiClientNotAllowed(provider, statusCode, message)) {
+      return createErrorResult(statusCode, errMsg, undefined,
+        { "x-should-retry": "false" },
+        sourceFormat === FORMATS.CLAUDE ? "anthropic" : "openai",
+        { upstreamErrorCode: "client_not_allowed", xingchiClientDenied: true });
+    }
     return createErrorResult(
       statusCode,
       isCodeBuddyContextOverflow ? clientError : errMsg,

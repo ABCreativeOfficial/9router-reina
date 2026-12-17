@@ -34,14 +34,20 @@ export default {
       // Explicitly supplied by the authorized Xingchi Codex configuration.
       "x-openai-actor-authorization": "local-image-extension",
       // Codex CLI identity headers, following codex-rs/login/src/auth/default_client.rs.
-      // The release version is shared with the existing 9router Codex provider.
+      // Do NOT pin a codex_cli_rs/<version> User-Agent here: the gateway
+      // blocklists specific releases (codex_cli_rs/0.177.1* answers 403
+      // client_not_allowed "please upgrade your client"). The version is
+      // advertised through the `version` header instead, which it accepts.
       originator: "codex_cli_rs",
-      "User-Agent": `codex_cli_rs/${CODEX_CLI_VERSION}`,
       version: CODEX_CLI_VERSION,
     },
     // Claude Code can send hundreds of MCP tool schemas with JSON Schema
     // keywords that strict Responses validators do not implement (e.g. `not`).
-    quirks: { disableResponseStorage: true, forceNonStrictResponsesTools: true },
+    // ensureResponsesInstructions: the gateway fingerprints the client by a
+    // non-empty `instructions` block — missing/blank answers 403
+    // client_not_allowed ("only the latest official interactive programming
+    // client"), even though the Codex CLI headers are already sent.
+    quirks: { disableResponseStorage: true, forceNonStrictResponsesTools: true, ensureResponsesInstructions: true },
   },
   // Durable offline catalog provided for Xingchi: keep these models visible
   // even when the upstream catalog is empty, partial, or temporarily offline.

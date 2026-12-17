@@ -27,8 +27,9 @@ export function buildErrorBody(statusCode, message) {
  * @param {string} message - Error message
  * @returns {Response} HTTP Response object
  */
-export function errorResponse(statusCode, message, extraHeaders = null, envelope = "openai") {
+export function errorResponse(statusCode, message, extraHeaders = null, envelope = "openai", upstreamErrorCode = null) {
   const body = buildErrorBody(statusCode, message);
+  if (upstreamErrorCode) body.error.code = upstreamErrorCode;
   const payload = envelope === "anthropic"
     ? { type: "error", error: { type: statusCode === 503 ? "overloaded_error" : statusCode >= 500 ? "api_error" : body.error.type, message: body.error.message } }
     : body;
@@ -107,7 +108,7 @@ export function createErrorResult(statusCode, message, resetsAtMs, extraHeaders 
     error: message,
     resetsAtMs,
     ...metadata,
-    response: errorResponse(statusCode, message, extraHeaders, envelope)
+    response: errorResponse(statusCode, message, extraHeaders, envelope, metadata.upstreamErrorCode)
   };
 }
 

@@ -15,6 +15,7 @@ import { wantsGeminiLongDecode, withGeminiLongDecode } from "../utils/geminiLong
 import { claudeTlsFetch, isClaudeTlsReady, isClaudeTlsCertError, disableClaudeTls } from "../services/claudeTlsClient.js";
 import { isNewApiChat, parseNewApiError, summarizeNewApiRequest } from "../services/newapi/inference.js";
 import { buildKiroCliUserAgent } from "../config/kiroClientIdentity.js";
+import { CODEX_DEFAULT_INSTRUCTIONS } from "../config/codexInstructions.js";
 
 // wreq-js drives the proxy tunnel itself, so proxyAwareFetch hands it the resolved proxy URL.
 // A cert failure (TLS-inspecting proxy/antivirus) replays once on the native path, which owns the insecure fallback.
@@ -170,6 +171,15 @@ export class DefaultExecutor extends BaseExecutor {
       // Apply this only to explicitly opted-in providers (e.g. Xingchi).
       if (this.config.quirks?.forceNonStrictResponsesTools) {
         transformed = forceNonStrictResponsesFunctionTools(transformed);
+      }
+      // Some Responses gateways fingerprint the client by a non-empty
+      // `instructions` block: a missing/blank one answers 403 client_not_allowed
+      // ("only the latest official interactive programming client"). Mirror the
+      // Codex executor and inject its default when the client supplied none.
+      if (this.config.quirks?.ensureResponsesInstructions
+        && (typeof transformed.instructions !== "string" || transformed.instructions.trim() === "")) {
+        if (transformed === body) transformed = { ...transformed };
+        transformed.instructions = CODEX_DEFAULT_INSTRUCTIONS;
       }
     }
 
